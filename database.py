@@ -1,4 +1,6 @@
+
 import os
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, declarative_base
 
@@ -15,23 +17,30 @@ if DATABASE_URL.startswith("mysql://"):
 engine = create_engine(
     DATABASE_URL,
     pool_pre_ping=True,
-    pool_recycle=280
+    pool_recycle=280,
+    connect_args={"connect_timeout": 15}
 )
 
 SessionLocal = sessionmaker(
     bind=engine,
     autocommit=False,
-    autoflush=False
+    autoflush=False,
+    expire_on_commit=False
 )
 
 Base = declarative_base()
 
 
 def get_db():
+
     db = SessionLocal()
 
     try:
         yield db
+
+    except Exception:
+        db.rollback()
+        raise
 
     finally:
         db.close()
