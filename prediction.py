@@ -14,6 +14,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+FORECAST_VERSION = "3.0.0-forecast"
+
 MODEL_PATH = Path(__file__).resolve().parent / "air_quality_models.pkl"
 with MODEL_PATH.open("rb") as file:
     model_data = pickle.load(file)
@@ -29,6 +31,11 @@ if not 1 <= MAX_FORECAST_YEARS <= 200:
     raise ValueError("MAX_FORECAST_YEARS must be between 1 and 200")
 # Optional seasonal fallback: median of observed values for the lag month.
 ALLOW_MONTHLY_LAG = os.getenv("ALLOW_MONTHLY_LAG", "true").lower() == "true"
+# Opt-in only: earlier dates with no preceding observation can receive a
+# seasonal scenario estimated from the available history, NOT a past reading.
+ALLOW_RETROSPECTIVE_ESTIMATES = os.getenv(
+    "ALLOW_RETROSPECTIVE_ESTIMATES", "false"
+).lower() == "true"
 
 
 def _parse_date(value):
@@ -68,7 +75,7 @@ def _history_index(pollutant):
     earliest = {}
     for (city_key, iso), raw in models[pollutant]["history"].items():
         value = _finite(raw)
-        if value is None:
+        if value is None or value < 0:
             continue
         day = Date.fromisoformat(iso)
         monthly[(city_key, day.year, day.month)].append(value)
@@ -76,6 +83,48 @@ def _history_index(pollutant):
         earliest[city_key] = min(day.year, earliest.get(city_key, day.year))
     medians = {key: float(np.median(values)) for key, values in monthly.items()}
     return medians, by_city, earliest
+
+
+@lru_cache(maxsize=None)
+def _seasonal_index(pollutant):
+    """Median of actual same-month observations, used only in opt-in scenarios."""
+    _, history, _ = _history_index(pollutant)
+    medians = {}
+    coverage = {}
+    for key, observations in history.items():
+        monthly = defaultdict(list)
+        for day, value in observations:
+            monthly[day.month].append(value)
+        for month, values in monthly.items():
+            medians[(key, month)] = float(np.median(values))
+        coverage[key] = (min(d for d, _ in observations),
+                         max(d for d, _ in observations), len(observations))
+    return medians, coverage
+
+
+def forecast_coverage(city, pollutant):
+    pollutant = pollutant.strip().upper()
+    if pollutant not in models:
+        raise ValueError("Choose a supported pollutant: " + ", ".join(models))
+    city = cities.get(city.strip().casefold())
+    if city is None:
+        raise ValueError("Unknown city")
+    seasonal, coverage = _seasonal_index(pollutant)
+    key = city.casefold()
+    if key not in coverage:
+        raise ValueError(f"No historical observations for {city}, {pollutant}")
+    first, last, count = coverage[key]
+    return {
+        "city": city, "pollutant": pollutant,
+        "first_observation": first.isoformat(), "last_observation": last.isoformat(),
+        "observation_count": count,
+        "months_with_observations": [m for m in range(1, 13) if (key, m) in seasonal],
+        "max_forecast_years": MAX_FORECAST_YEARS,
+        "allow_monthly_lag": ALLOW_MONTHLY_LAG,
+        "allow_retrospective_estimates": ALLOW_RETROSPECTIVE_ESTIMATES,
+        "forecast_version": FORECAST_VERSION,
+        "note": "The step limit is computational, not a validated accuracy horizon. Exact availability depends on the requested date and observation anchors."
+    }
 
 
 def _forecast_plan(pollutant, city, target):
@@ -86,6 +135,8 @@ def _forecast_plan(pollutant, city, target):
     first_year = earliest.get(key)
     if first_year is None:
         raise ValueError(f"No historical observations for {city}, {pollutant}")
+    if "city_" + city not in info["columns"]:
+        raise ValueError(f"No model feature for {city}, {pollutant}")
     cursor = target
     steps = []
     for _ in range(MAX_FORECAST_YEARS):
@@ -95,6 +146,8 @@ def _forecast_plan(pollutant, city, target):
         steps.append(cursor)
         previous = _finite(info["history"].get((key, lag.isoformat())))
         source = "actual_previous_year"
+        if previous is not None and previous < 0:
+            previous = None
         if previous is None and ALLOW_MONTHLY_LAG:
             previous = medians.get((key, lag.year, lag.month))
             source = "historical_monthly_median"
@@ -106,11 +159,29 @@ def _forecast_plan(pollutant, city, target):
                 "seed_source": source,
                 "anchor_date": lag.isoformat() if source == "actual_previous_year" else None,
                 "anchor_month": lag.strftime("%Y-%m"),
+                "reference_start": None,
+                "reference_end": None,
             }
         cursor = lag
+    # Never bypass the annual step limit for future forecasts. Retrospective
+    # scenarios are only for targets before a preceding-year anchor could exist.
+    seasonal, coverage = _seasonal_index(pollutant)
+    first, last, _ = coverage[key]
+    if (ALLOW_RETROSPECTIVE_ESTIMATES and target.year > 1
+            and _year_before(target) < first):
+        seed = seasonal.get((key, target.month))
+        if seed is not None:
+            return {
+                "city": city, "steps": (target,), "seed": seed,
+                "seed_source": "seasonal_reference_later_data",
+                "anchor_date": None, "anchor_month": None,
+                "reference_start": first.isoformat(),
+                "reference_end": last.isoformat(),
+            }
     raise ValueError(
         f"No usable earlier observation for {city}, {pollutant}, "
-        f"{target.isoformat()} within {MAX_FORECAST_YEARS} annual model steps"
+        f"{target.isoformat()} within {MAX_FORECAST_YEARS} annual model steps. "
+        "See /forecast/coverage. Earlier dates require historical data or an opt-in retrospective scenario."
     )
 
 
@@ -160,11 +231,15 @@ def _forecast_many(pollutant, targets):
         steps = len(plan["steps"])
         results[target] = {
             "predicted_amount": round(current[target], 2),
-            "forecast_method": "recursive" if steps > 1 else "direct",
+            "forecast_method": ("retrospective_scenario" if plan["seed_source"] == "seasonal_reference_later_data"
+                                else "recursive" if steps > 1 else "direct"),
             "forecast_steps": steps,
             "lag_source": plan["seed_source"],
             "anchor_date": plan["anchor_date"],
             "anchor_month": plan["anchor_month"],
+            "reference_start": plan["reference_start"],
+            "reference_end": plan["reference_end"],
+            "forecast_version": FORECAST_VERSION,
         }
     return results, errors
 
@@ -192,7 +267,8 @@ def predict_selected(city, date, pollutant):
     info = models[pollutant]
     actual = _finite(info["history"].get((city.casefold(), day.isoformat())))
     threshold = _finite(info["threshold"])
-    if actual is not None and threshold is not None:
+    if (actual is not None and actual >= 0 and threshold is not None and threshold >= 0
+            and result["forecast_method"] != "retrospective_scenario"):
         difference = actual - result["predicted_amount"]
         result["episode_detection"] = {
             "status": "checked", "actual_amount": round(actual, 2),
@@ -204,7 +280,9 @@ def predict_selected(city, date, pollutant):
         result["episode_detection"] = {
             "status": "not_checked", "possible_pollution_episode": None,
             "anomaly_flag": None,
-            "reason": "Actual measurement or anomaly threshold unavailable",
+            "reason": ("Retrospective scenario uses later reference data; anomaly not assessed"
+                       if result["forecast_method"] == "retrospective_scenario"
+                       else "Actual measurement or anomaly threshold unavailable"),
         }
     return result
 
@@ -218,7 +296,7 @@ def predict_enhanced(city, date, pollutant):
     # Retain the original pre-2026 risk reference, excluding target/future dates.
     cutoff = min(day, Date(2026, 1, 1))
     historical = [v for d, v in history.get(result["city"].casefold(), []) if d < cutoff]
-    if historical:
+    if historical and result["forecast_method"] != "retrospective_scenario":
         p75, p90 = np.quantile(historical, [0.75, 0.90])
         risk = "High" if predicted >= p90 else "Elevated" if predicted >= p75 else "Typical"
     else:
@@ -226,8 +304,13 @@ def predict_enhanced(city, date, pollutant):
     result["pollution_risk"] = risk
     result["high_risk_flag"] = None if risk == "Unavailable" else risk == "High"
     try:
+        if result["forecast_method"] == "retrospective_scenario":
+            raise ValueError("Daily trend not assessed for retrospective scenarios")
         previous_day = day - timedelta(days=1)
-        previous = predict_selected(city, previous_day.isoformat(), pollutant)["predicted_amount"]
+        prior = predict_selected(city, previous_day.isoformat(), pollutant)
+        if prior["forecast_method"] == "retrospective_scenario":
+            raise ValueError("Daily trend not comparable with a retrospective scenario")
+        previous = prior["predicted_amount"]
         change = round(predicted - previous, 2)
         tolerance = max(0.01, abs(previous) * 0.05)
         result["pollution_trend"] = "Increasing" if change > tolerance else "Decreasing" if change < -tolerance else "Stable"
@@ -247,11 +330,19 @@ def predict_enhanced(city, date, pollutant):
     else:
         explanation = f"Forecast risk estimated for {selected}. Actual reading unavailable for anomaly detection."
     # main.py persists this explanation without changing the existing MySQL schema.
+    if result["forecast_method"] == "retrospective_scenario":
+        result["explanation"] = (
+            f"Retrospective seasonal scenario for {selected}; model input is the same-month median "
+            f"from reference observations {result['reference_start']} to {result['reference_end']}. "
+            "Uses later data; not an actual historical reading or validated backcast. "
+            "Risk, daily trend and anomaly not assessed."
+        )
+        return result
     source = "observed daily lag" if result["lag_source"] == "actual_previous_year" else "observed monthly median (estimated lag)"
     anchor = result["anchor_date"] or result["anchor_month"]
     explanation += f" Model steps: {result['forecast_steps']}; anchor: {anchor}, {source}."
     if result["forecast_steps"] > 1 or result["lag_source"] != "actual_previous_year":
-        explanation += " Extended estimate; accuracy not validated for this method/horizon."
+        explanation += " Extended estimate; accuracy not validated for this method/horizon. The model has no year feature; values may stabilize or repeat."
     result["explanation"] = explanation
     return result
 
@@ -261,7 +352,7 @@ def _snapshot_cached(center_iso, before, after):
     center = Date.fromisoformat(center_iso)
     days = [center + timedelta(days=offset) for offset in range(-before, after + 1)]
     names = list(dict.fromkeys(cities.values()))
-    result = {"center_date": center_iso, "dates": [d.isoformat() for d in days],
+    result = {"center_date": center_iso, "forecast_version": FORECAST_VERSION, "dates": [d.isoformat() for d in days],
               "pollutants": list(models), "cities": {name: {} for name in names},
               "forecast_metadata": {name: {} for name in names}}
     targets = [(name, day) for name in names for day in days]
