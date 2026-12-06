@@ -20,7 +20,10 @@ from models import (
     City, Pollutant, Prediction, PollutionAnalysis,
     EpisodeDetection, PredictionAlert,
 )
+import prediction as forecast_engine
 from prediction import cities, models as ml_models, predict_enhanced, predict_snapshot
+
+FORECAST_VERSION = forecast_engine.FORECAST_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -43,16 +46,24 @@ async def lifespan(app: FastAPI):
             db.add_all([Pollutant(pollutant_name=n) for n in sorted(set(ml_models) - existing_pollutants)])
             db.commit()
         logger.info("Database initialized; %s models loaded", len(ml_models))
+        logger.info("Forecast engine %s loaded from %s", FORECAST_VERSION, forecast_engine.__file__)
         yield
     finally:
         engine.dispose()
 
 
-app = FastAPI(title="Air Quality Prediction API", version="2.1.0", lifespan=lifespan,
+app = FastAPI(title="Air Quality Prediction API", version=FORECAST_VERSION, lifespan=lifespan,
               description="Air quality snapshots and prediction CRUD with normalized MySQL storage")
-origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
+origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080,http://localhost:5500,http://127.0.0.1:5500").split(",") if o.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins,
-                   allow_methods=["*"], allow_headers=["*"])
+                   allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Forecast-Version"])
+
+
+@app.middleware("http")
+async def mark_forecast_version(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Forecast-Version"] = FORECAST_VERSION
+    return response
 
 
 # 2. Request validation and shared helpers.
@@ -67,7 +78,10 @@ def normalize_date(value: Optional[str]) -> str:
         return datetime.now().strftime("%d-%m-%Y")
     for fmt in ("%d-%m-%Y", "%Y-%m-%d"):
         try:
-            return datetime.strptime(value, fmt).strftime("%d-%m-%Y")
+            day = datetime.strptime(value, fmt)
+            if day.year < 1000:
+                raise HTTPException(400, "Choose a year from 1000 onwards (MySQL DATE range)")
+            return day.date().isoformat()
         except ValueError:
             pass
     raise HTTPException(400, "Use DD-MM-YYYY or YYYY-MM-DD")
@@ -173,6 +187,7 @@ def prediction_query(db):
 def home():
     return {"message": "Air Quality API is running", "version": app.version,
             "backend": "FastAPI", "database": "MySQL",
+            "forecast_version": FORECAST_VERSION, "preview": "/predict/preview", "forecast_coverage": "/forecast/coverage",
             "database_design": "Normalized relational schema", "pollutants": list(ml_models),
             "total_models": len(ml_models), "application_tables": 6,
             "crud_operations": ["Create", "Read", "Update", "Delete"],
@@ -184,7 +199,7 @@ def health(db: Session = Depends(get_db)):
     try:
         db.execute(text("SELECT 1"))
         return {"status": "healthy", "api": "running", "models_loaded": len(ml_models),
-                "database": "connected", "database_type": engine.dialect.name}
+                "database": "connected", "database_type": engine.dialect.name, "forecast_version": FORECAST_VERSION}
     except SQLAlchemyError as exc:
         raise db_failure(db, "Database connection failed") from exc
 
@@ -197,6 +212,27 @@ def get_cities():
 @app.get("/pollutants")
 def get_pollutants():
     return {"pollutants": list(ml_models)}
+
+
+@app.get("/forecast/coverage")
+def get_forecast_coverage(city: str, pollutant: str):
+    try:
+        return forecast_engine.forecast_coverage(city, pollutant)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/predict/preview")
+def preview_prediction(request: PredictionRequest):
+    """Run model inference without creating or changing a database record."""
+    return {**generate_result(request), "database_status": "Not saved (preview)"}
+
+
+def forecast_metadata(result):
+    return {key: result[key] for key in (
+        "forecast_method", "forecast_steps", "lag_source", "anchor_date",
+        "anchor_month", "reference_start", "reference_end", "forecast_version"
+    ) if key in result}
 
 
 # 5. Read-only dashboard endpoint. Preserve the existing prediction.py format.
@@ -227,7 +263,7 @@ def predict(request: PredictionRequest, db: Session = Depends(get_db)):
         db.flush()
         response = serialize_prediction(record)
         db.commit()
-        return {**response, "database_status": "Saved successfully", "database": "MySQL"}
+        return {**response, **forecast_metadata(result), "database_status": "Saved successfully", "database": "MySQL"}
     except SQLAlchemyError as exc:
         raise db_failure(db, "Unable to save prediction") from exc
 
@@ -268,7 +304,7 @@ def update_prediction(prediction_id: int, request: PredictionRequest,
         db.refresh(record)
         response = serialize_prediction(record)
         db.commit()
-        return {**response, "database_status": "Updated successfully"}
+        return {**response, **forecast_metadata(result), "database_status": "Updated successfully"}
     except SQLAlchemyError as exc:
         raise db_failure(db, "Unable to update prediction") from exc
 
