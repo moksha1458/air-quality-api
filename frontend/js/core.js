@@ -11,7 +11,7 @@
   V.cfg = {
     api: V.store.get('api', 'https://air-quality-api-x245.onrender.com'),
     key: V.store.get('key', ''),
-    model: V.store.get('model', 'gemini-2.5-flash'),
+    model: V.store.get('model', 'gemini-3.5-flash'),
   };
 
   /* ---------- pollutants (names match the model's pickle) ---------- */
