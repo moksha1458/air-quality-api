@@ -1,4 +1,3 @@
-
 fastapi==0.115.12
 uvicorn==0.34.2
 pandas==2.2.3
@@ -10,3 +9,7 @@ threadpoolctl==3.6.0
 sqlalchemy==2.0.41
 pymysql==1.1.1
 cryptography==44.0.3
+python-dotenv>=1.0.1,<2
+requests>=2.31,<3
+httpx>=0.27,<1
+pytest>=8,<9
