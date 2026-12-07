@@ -1,4 +1,4 @@
-"""AirCheck API: dashboard snapshots and normalized MySQL prediction CRUD."""
+#AirCheck API: dashboard snapshots and normalized MySQL prediction CRUD.
 import json
 import urllib.error
 from datetime import timezone
