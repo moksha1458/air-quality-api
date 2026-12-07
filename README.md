@@ -84,7 +84,7 @@ Interactive docs: `https://<your-service>.onrender.com/docs`
 - **Alerts**: model-based alerts above your limit, with the reasons.
 - **Lung Health**: exposure score from the places you visit and your hours there, an exposure-rate predictor, and personal alerts saved to MySQL.
 - **Govt Planner**: suitability maps for wildlife, transport, business and solar, built from the model's predictions.
-- **Light / dark mode** (🌙/☀️ in the header) and stakeholder views (Citizen, Traveller, Govt planner, Researcher).
+- **Light or dark mode** (🌙/☀️ in the header) and stakeholder views (Citizen, Traveller, Govt planner, Researcher).
 
 ## 7. Security
 
