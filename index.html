@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en" data-sev="none">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Vayura: air-quality predictions, AQI and pollution insights for Indian cities, powered by the Vayura forecasting model.">
+<title>Vayura · Air Quality Intelligence</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='18' fill='%231d3b66'/%3E%3Cpath d='M8 22c5-6 10 4 15-2s7-3 9-1' fill='none' stroke='%23f2a15c' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="styles.css">
+<script>try{document.documentElement.dataset.theme=JSON.parse(localStorage.getItem('vayura.theme'))||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')}catch(e){document.documentElement.dataset.theme='dark'}</script>
+</head>
+<body>
+<canvas id="particles" aria-hidden="true"></canvas>
+
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 40 40" class="logo" aria-hidden="true"><circle cx="20" cy="20" r="18" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M8 22c5-6 10 4 15-2s7-3 9-1" fill="none" stroke="var(--sev)" stroke-width="3" stroke-linecap="round"/><path d="M10 28c4-3 8 2 12-1s6-2 8-1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".6"/></svg>
+    <div><b>Vayura</b><small>Air quality intelligence</small></div>
+  </div>
+  <nav class="tabs" id="tabs" aria-label="Sections">
+    <button data-tab="overview" class="active">Overview</button>
+    <button data-tab="map">Map &amp; DNA</button>
+    <button data-tab="trends">Trends</button>
+    
+    <button data-tab="blog">Blog &amp; Travel</button>
+    <button data-tab="alerts">Alerts <span class="badge" id="alertBadge" hidden>0</span></button>
+    <button data-tab="lung">Lung Health</button>
+    <button data-tab="govt">Govt Planner</button>
+  </nav>
+  <div class="top-actions">
+    <select id="roleSelect" title="Stakeholder view" aria-label="Stakeholder role">
+      <option value="citizen">Citizen</option>
+      <option value="traveller">Traveller</option>
+      <option value="planner">Govt planner</option>
+      <option value="researcher">Researcher</option>
+    </select>
+    <span class="status-dot" id="backendStatus" title="Model API status" role="status"></span>
+    <button class="icon-btn" id="themeBtn" title="Switch theme" aria-label="Switch light or dark mode">☀️</button>
+    <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings">⚙</button>
+  </div>
+</header>
+
+<div class="wake-banner" id="wakeBanner" hidden>Waking the Vayura model server (the free server sleeps when idle) — this can take up to a minute…</div>
+
+<main>
+<!-- ============ OVERVIEW ============ -->
+<section id="tab-overview" class="tab-panel active">
+  <div class="controls card">
+    <label>City <select id="ovCity"></select></label>
+    <label>Focus pollutant <select id="ovPollutant"></select></label>
+    <label>Date <input type="date" id="ovDate"></label>
+    <button class="btn primary" id="ovRun">Predict now</button>
+    <button class="btn ghost" id="ovLocate" title="Use my location">📍 Near me</button>
+    <span class="muted small" id="ovStamp"></span>
+  </div>
+
+  <div class="grid ov-grid">
+    <div class="card aqi-hero">
+      <div class="hero-top">
+        <div>
+          <div class="eyebrow">Vayura model AQI (CPCB formula)</div>
+          <div class="aqi-number" id="ovAqi">—</div>
+          <div class="aqi-cat" id="ovCat">Choose a city</div>
+        </div>
+        <div class="gauge-wrap"><svg viewBox="0 0 200 125" id="ovGauge" role="img" aria-label="AQI gauge"></svg></div>
+      </div>
+      <div class="hero-meta">
+        <div><span class="muted">Dominant pollutant</span><b id="ovDominant">—</b></div>
+        <div><span class="muted">Tomorrow (model)</span><b id="ovTomorrow">—</b></div>
+        <div><span class="muted">7-day peak (model)</span><b id="ovPeak">—</b></div>
+      </div>
+      <p class="advice" id="ovAdvice"></p>
+      <p class="small muted" id="ovSaved"></p>
+    </div>
+
+    <div class="card focus-card">
+      <div class="eyebrow">Selected pollutant · model prediction</div>
+      <div class="focus-row">
+        <div class="focus-val"><span id="ovFocusVal">—</span><small>µg/m³</small></div>
+        <div class="focus-tags" id="ovFocusTags"></div>
+      </div>
+      <div class="present">
+        <div><span class="muted">Model · tomorrow</span><b id="ovTomorrow2">—</b></div>
+        <div><span class="muted">Compared with WHO guideline</span><b id="ovWho">—</b></div>
+      </div>
+      <details class="model-inputs" open>
+        <summary>Model test parameters used</summary>
+        <div id="ovInputs" class="kv"></div>
+      </details>
+      <p class="small muted" id="ovExplain"></p>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h3>All six pollutants · model prediction</h3><span class="muted small">Bars show the CPCB sub-index · tap a card to focus it</span></div>
+    <div class="pollutant-grid" id="ovPollutants"></div>
+  </div>
+
+  <div class="grid two">
+    <div class="card"><div class="card-head"><h3>Model outlook · 7 days back to 7 ahead</h3></div><div class="chart-box"><canvas id="ovTrend"></canvas></div></div>
+    <div class="card"><div class="card-head"><h3>Model AQI outlook</h3><span class="muted small">CPCB AQI from the 6 predicted pollutants each day</span></div><div id="ovOutlook" class="outlook"></div></div>
+  </div>
+</section>
+
+<!-- ============ MAP ============ -->
+<section id="tab-map" class="tab-panel">
+  <div class="grid map-layout">
+    <div class="card map-card">
+      <div class="card-head"><h3>Model map — click anywhere</h3>
+        <div class="seg" id="mapLayerSeg"><button data-p="AQI" class="active">AQI</button><button data-p="PM2.5">PM2.5</button><button data-p="PM10">PM10</button><button data-p="NO2">NO₂</button><button data-p="O3">O₃</button></div>
+      </div>
+      <div id="map" class="map"></div>
+      <div class="legend" id="mapLegend"></div>
+    </div>
+    <div class="card side-panel">
+      <div class="eyebrow">Pollution DNA</div>
+      <h3 id="dnaTitle">Click a point on the map</h3>
+      <p class="small muted" id="dnaSub">Every point gets a fingerprint from the model's predicted six-pollutant profile at that spot: petal length = pollutant level, colour = dominant pollutant, ring pattern = AQI band, spin speed = severity.</p>
+      <div class="dna-wrap"><svg id="dnaSvg" viewBox="-110 -110 220 220" role="img" aria-label="Pollution fingerprint"></svg></div>
+      <div id="dnaStats" class="kv"></div>
+      <h4>DNA Match · most similar cities (cosine similarity)</h4>
+      <ol id="dnaMatch" class="match-list"><li class="muted">Waiting for a fingerprint…</li></ol>
+    </div>
+  </div>
+  <div class="card"><div class="card-head"><h3 id="mapFcTitle">Forecast −7 to +7 days</h3><span class="muted small" id="mapFcNote"></span></div><div class="chart-box tall"><canvas id="mapForecast"></canvas></div></div>
+  <div class="card"><div class="card-head"><h3>Model fingerprint gallery</h3><span class="muted small">Normalized predicted profiles for today · tap one to open it</span></div><div class="dna-gallery" id="dnaGallery"></div></div>
+</section>
+
+<!-- ============ TRENDS ============ -->
+<section id="tab-trends" class="tab-panel">
+  <div class="card controls">
+    <label>City A <select id="trA"></select></label>
+    <label>City B <select id="trB"></select></label>
+    <label>Parameter <select id="trP"></select></label>
+    <label>Window <select id="trWin"><option value="7">±7 days</option><option value="30">Last 30 days + 7</option></select></label>
+    <button class="btn primary" id="trRun">Compare</button>
+  </div>
+  <div class="card"><div class="card-head"><h3>City comparison · model and live</h3><span class="muted small" id="trSummary"></span></div><div class="chart-box tall"><canvas id="trCompare"></canvas></div><div class="trend-stats" id="trStats"></div></div>
+  <div class="card controls">
+    <label>City <select id="mvCity"></select></label>
+    <label>Pollutant <select id="mvP"></select></label>
+    <label>Actual values <select id="mvSrc"><option value="live">Live readings (last 30 days)</option><option value="dataset">Your dataset (backend actuals)</option></select></label>
+    <label>End date <input type="date" id="mvEnd"></label>
+    <button class="btn primary" id="mvRun">Model vs actual</button>
+  </div>
+  <div class="card"><div class="card-head"><h3>Model vs actual · flagged episodes</h3><span class="muted small" id="mvNote"></span></div>
+    <div class="trend-stats" id="mvStats"></div>
+    <div class="chart-box tall"><canvas id="mvChart"></canvas></div>
+    <div class="table-wrap"><table class="tbl" id="mvTable"><thead><tr><th>Date</th><th>Model</th><th>Actual</th><th>Difference</th><th>Flag</th></tr></thead><tbody></tbody></table></div>
+    <p class="small muted">Live readings: Copernicus CAMS via Open-Meteo (used in this section only). Flag rule from your model: actual − model &gt; threshold → pollution episode; |actual − model| &gt; threshold → anomaly.</p></div>
+</section>
+
+
+<!-- ============ BLOG ============ -->
+<section id="tab-blog" class="tab-panel">
+  <div class="seg big" id="blogSeg"><button data-b="news" class="active">News &amp; awareness</button><button data-b="tourism">Tourism · clean-air travel</button></div>
+  <div id="blogNews">
+    <div class="card controls">
+      <label>Place <input id="newsPlace" placeholder="e.g. Hyderabad"></label>
+      <label>Topic <select id="newsFocus"><option value="air pollution">Air pollution news</option><option value="air quality health">Health &amp; awareness</option><option value="pollution control policy">Policy &amp; action</option><option value="clean air campaign">Community initiatives</option></select></label>
+      <button class="btn primary" id="newsRun">Get news</button>
+      <span class="small muted" id="newsStamp"></span>
+    </div>
+    <div class="card" id="awareCard"><h3>Awareness for this place today</h3><div id="awareBox" class="muted">—</div></div>
+    <div class="news-grid" id="newsGrid"></div>
+  </div>
+  <div id="blogTour" hidden>
+    <div class="card controls">
+      <label>Region / state / vibe <input id="tourQuery" placeholder="e.g. South India, hills, beaches"></label>
+      <label>Max AQI <input type="number" id="tourMax" value="100" min="20" max="500"></label>
+      <label>Travel date <input type="date" id="tourDate"></label>
+      <button class="btn primary" id="tourRun">Find clean-air places</button>
+    </div>
+    <div class="grid two">
+      <div class="card"><h3>Cleanest places on your date (model)</h3><div id="tourRank" class="rank-list muted">Run a search.</div></div>
+      <div class="card"><h3>Travel ideas</h3><div id="tourIdeas" class="gem-box muted">Matching destinations appear here after a search.</div><div id="tourGem" class="gem-box"></div></div>
+    </div>
+    <div class="card"><div class="card-head"><h3>Check any destination</h3></div>
+      <div class="row gap"><input id="tourCheck" placeholder="Type any town, e.g. Munnar"><button class="btn" id="tourCheckBtn">Check air</button></div>
+      <div id="tourCheckOut" class="small"></div></div>
+  </div>
+</section>
+
+<!-- ============ ALERTS ============ -->
+<section id="tab-alerts" class="tab-panel">
+  <div class="card controls">
+    <label>Optimal limit (AQI) <input type="number" id="alLimit" value="100" min="10" max="500"></label>
+    <label>Watch cities <select id="alCities" multiple size="4"></select></label>
+    <button class="btn primary" id="alScan">Scan now</button>
+    <button class="btn ghost" id="alNotify">Enable browser notifications</button>
+    <span class="small muted" id="alStamp"></span>
+  </div>
+  <div id="alList" class="alert-list"></div>
+</section>
+
+<!-- ============ LUNG ============ -->
+<section id="tab-lung" class="tab-panel">
+  <div class="grid two">
+    <div class="card">
+      <h3>Places you spend time in</h3>
+      <div class="row gap wrap">
+        <input id="lpName" placeholder="Place (e.g. Gachibowli, Hyderabad)" aria-label="Place">
+        <input id="lpHours" type="number" min="0.25" max="24" step="0.25" value="8" title="Hours per day" aria-label="Hours per day">
+        <select id="lpAct" aria-label="Activity"><option value="0.5">Resting / indoors</option><option value="1.0" selected>Light activity</option><option value="1.6">Moderate (walking, commute)</option><option value="3.0">Heavy (running, cycling)</option></select>
+        <label class="chk"><input type="checkbox" id="lpIndoor"> Indoors</label>
+        <button class="btn" id="lpAdd">Add</button>
+      </div>
+      <ul class="place-list" id="lpList"></ul>
+      <button class="btn primary" id="lungRun">Calculate lung health</button>
+    </div>
+    <div class="card lung-card">
+      <div class="lung-visual"><svg id="lungSvg" viewBox="0 0 200 180" role="img" aria-label="Lungs"></svg></div>
+      <div><div class="eyebrow">Lung health score</div><div class="aqi-number" id="lungScore">—</div><div id="lungLabel" class="aqi-cat"></div></div>
+      <div id="lungDetail" class="kv"></div>
+    </div>
+  </div>
+  <div class="grid two">
+    <div class="card">
+      <h3>Exposure rate predictor</h3>
+      <p class="small muted">Inhaled dose = concentration × breathing rate × hours. Leave a concentration blank to use the model's prediction for the selected city.</p>
+      <div class="form grid3">
+        <label>City (model) <select id="exCity"></select></label>
+        <label>Hours exposed <input id="exHours" type="number" value="6" min="0.5" max="24" step="0.5"></label>
+        <label>Activity <select id="exAct"><option value="0.5">Resting</option><option value="1.0" selected>Light</option><option value="1.6">Moderate</option><option value="3.0">Heavy</option></select></label>
+      </div>
+      <div class="form grid3" id="exConc"></div>
+      <button class="btn primary" id="exRun">Predict exposure</button>
+      <div id="exOut"></div>
+    </div>
+    <div class="card">
+      <h3>My alerts</h3>
+      <div class="form grid3">
+        <label>Your name <input id="uaUser" placeholder="e.g. asha"></label>
+        <label>City <select id="uaCity"></select></label>
+        <label>Watch <select id="uaP"></select></label>
+        <label>Threshold <input id="uaThr" type="number" value="100" min="1"></label>
+        <label>Note <input id="uaNote" placeholder="optional"></label>
+        <button class="btn primary" id="uaAdd">Create alert</button>
+      </div>
+      <ul id="uaList" class="place-list"></ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============ GOVT ============ -->
+<section id="tab-govt" class="tab-panel">
+  <div class="card controls">
+    <label>Use case <select id="gvUse"><option value="wildlife">Wildlife settlement</option><option value="transport">Transportation corridors</option><option value="business">Business / industry parks</option><option value="solar">Solar panels</option></select></label>
+    <label>Region <select id="gvRegion"><option value="india">All India</option><option value="north">North</option><option value="south">South</option><option value="east">East &amp; North-East</option><option value="west">West &amp; Central</option></select></label>
+    <button class="btn primary" id="gvRun">Analyse with model</button>
+    <span class="small muted" id="gvStamp"></span>
+  </div>
+  <div class="grid map-layout">
+    <div class="card map-card"><div id="gmap" class="map"></div><div class="legend" id="gvLegend"></div></div>
+    <div class="card side-panel"><h3 id="gvTitle">Suitability</h3><p class="small muted" id="gvMethod"></p><h4>Top areas</h4><ol id="gvTop" class="match-list"></ol></div>
+  </div>
+</section>
+</main>
+
+<footer class="foot">Vayura · predictions from the Vayura forecasting model · AQI per CPCB National AQI · map data © OpenStreetMap contributors</footer>
+
+<!-- ============ AIRA ============ -->
+<div id="aira" class="aira" aria-live="polite">
+  <div class="aira-bubble" id="airaBubble" hidden></div>
+  <button class="aira-body" id="airaBtn" aria-label="Open Aira chat"><svg id="airaSvg" viewBox="0 0 120 150"></svg></button>
+</div>
+<div class="chat" id="chat" hidden role="dialog" aria-label="Chat with Aira">
+  <div class="chat-head"><div class="chat-avatar"><svg id="airaMini" viewBox="0 0 120 150"></svg></div><div><b>Aira</b><small id="chatMood">your air buddy</small></div>
+    <button class="icon-btn" id="chatSpeak" title="Read replies aloud" aria-label="Toggle voice replies">🔈</button><button class="icon-btn" id="chatClose" aria-label="Close chat">✕</button></div>
+  <div class="chat-body" id="chatBody"></div>
+  <div class="chips" id="chatChips"></div>
+  <form class="chat-input" id="chatForm"><button type="button" class="icon-btn" id="chatMic" title="Speak" aria-label="Voice input">🎙</button><input id="chatText" placeholder="Ask Aira about the air…" autocomplete="off" aria-label="Message"><button class="btn primary small">Send</button></form>
+</div>
+
+<!-- ============ SETTINGS ============ -->
+<dialog id="settings">
+  <form method="dialog" class="settings-form">
+    <h3>Settings</h3>
+    <label>Model API URL (main source) <input id="setApi" autocomplete="off"></label>
+    <p class="small muted">Every prediction, AQI, colour, alert and score comes from this API.</p>
+    <h4>Optional</h4>
+    <label>Gemini API key — only for Aira's smart replies, the reported-value flag and travel ideas <input id="setKey" type="password" placeholder="leave empty to keep Gemini off" autocomplete="off"></label>
+    <label>Gemini model <input id="setModel" autocomplete="off"></label>
+    <p class="small muted">The key is kept in this browser only and is never sent to the model API.</p>
+    <div class="row gap wrap"><button class="btn primary" value="save" id="setSave">Save</button><button class="btn ghost" value="cancel">Cancel</button><button class="btn ghost" type="button" id="setTest">Test connections</button></div>
+    <div id="setOut" class="small"></div>
+  </form>
+</dialog>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script src="js/core.js"></script>
+<script src="js/aira.js"></script>
+<script src="js/overview.js"></script>
+<script src="js/map.js"></script>
+<script src="js/trends.js"></script>
+
+<script src="js/blog.js"></script>
+<script src="js/alerts.js"></script>
+<script src="js/lung.js"></script>
+<script src="js/govt.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
